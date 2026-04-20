@@ -17,6 +17,42 @@ _cached_df = None
 _cached_mtime = None
 _loading = False
 
+
+def _empty_payload(message="No data found."):
+    return {
+        "kpi": "0",
+        "raw_total": 0,
+        "filters": {
+            "years": [],
+            "months": [],
+            "customs": ['Combo', 'DG', 'LG', 'Other Model']
+        },
+        "activation_table": {
+            "Different Device Used": 0,
+            "New Installation": 0,
+            "Reactivation": 0
+        },
+        "monthly_table": [],
+        "chart_labels": [],
+        "chart_datasets": {
+            "Different Device Used": [],
+            "New Installation": [],
+            "Reactivation": []
+        },
+        "warning": message
+    }
+
+
+def _read_query_file():
+    """Read Query.xlsx robustly (fallback to first sheet when 'Data' is missing)."""
+    wanted = {'KID', 'CPE', 'ONT', 'Date', 'KARAMA_ID', 'New CPE', 'New ONT', 'DATE_'}
+    usecols = lambda c: c in wanted
+    try:
+        return pd.read_excel(QUERY_FILE, sheet_name='Data', usecols=usecols, engine='openpyxl')
+    except ValueError:
+        print("[WARNING] 'Data' sheet not found in Query.xlsx. Falling back to first sheet.")
+        return pd.read_excel(QUERY_FILE, usecols=usecols, engine='openpyxl')
+
 def process_data_sources():
     """Read both Query.xlsx (history) and Raw - EDW New.xlsx, combine, and calculate logic."""
     print(f"[INFO] Initializing Data Loading Pipeline...")
@@ -25,7 +61,7 @@ def process_data_sources():
     if os.path.exists(QUERY_FILE):
         print(f"[INFO] Reading Historical Data (Query.xlsx)...")
         # Columns: KID, MSISDN, CPE, ONT, Date
-        query_df = pd.read_excel(QUERY_FILE, sheet_name='Data')
+        query_df = _read_query_file()
         query_df = query_df.rename(columns={
             'KID': 'KARAMA_ID',
             'CPE': 'New CPE',
@@ -42,7 +78,8 @@ def process_data_sources():
     # 2. Load New Data (Raw - EDW New.xlsx)
     if os.path.exists(RAW_FILE):
         print(f"[INFO] Reading New Data (Raw - EDW New.xlsx)...")
-        raw_df = pd.read_excel(RAW_FILE)
+        wanted = {'KARAMA_ID', 'New CPE', 'New ONT', 'DATE_'}
+        raw_df = pd.read_excel(RAW_FILE, usecols=lambda c: c in wanted, engine='openpyxl')
         raw_cols = ['KARAMA_ID', 'New CPE', 'New ONT', 'DATE_']
         raw_df = raw_df[[c for c in raw_cols if c in raw_df.columns]]
     else:
@@ -55,9 +92,17 @@ def process_data_sources():
     # 3. Combine and Clean
     print(f"[INFO] Merging {len(query_df)} historical rows and {len(raw_df)} new rows...")
     df = pd.concat([query_df, raw_df]).drop_duplicates().reset_index(drop=True)
+
+    required_cols = ['KARAMA_ID', 'New CPE', 'New ONT', 'DATE_']
+    for col in required_cols:
+        if col not in df.columns:
+            df[col] = np.nan
     
     df['DATE_'] = pd.to_datetime(df['DATE_'], errors='coerce')
     df = df.dropna(subset=['DATE_'])
+
+    if df.empty:
+        return pd.DataFrame()
     
     # Normalize IDs
     df['KARAMA_ID'] = df['KARAMA_ID'].astype(str).str.strip().str.replace('.0', '', regex=False)
@@ -145,7 +190,7 @@ def get_data():
     try:
         df = load_and_process_data()
         if df.empty:
-            return jsonify({"error": "No data found."}), 404
+            return jsonify(_empty_payload("No data found. Check uploaded Excel files and sheet/column names."))
             
         # Get base last 6 months filter from the RAW file's month range
         # Usually we want the most recent 6 months available in the entire set
@@ -225,12 +270,16 @@ def get_data():
     except Exception as e:
         import traceback
         traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
+        return jsonify(_empty_payload(f"Backend error: {str(e)}"))
 
 def preload():
     print("[INFO] Pre-loading historical and new data...")
     load_and_process_data()
     print("[INFO] Data Pipeline Ready.")
+
+# Warm cache for production (e.g., gunicorn) without blocking startup.
+if __name__ != '__main__':
+    threading.Thread(target=preload, daemon=True).start()
 
 if __name__ == '__main__':
     preload()

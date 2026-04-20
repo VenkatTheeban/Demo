@@ -68,7 +68,12 @@ function fetchData() {
     .then(data => {
         if (data.error) {
             console.error(data.error);
+            document.getElementById('kpi-value').textContent = 'ERR';
             return;
+        }
+
+        if (data.warning) {
+            console.warn(data.warning);
         }
 
         // populate slicers only on first load so we don't mess up user selection state
