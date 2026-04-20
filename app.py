@@ -1,4 +1,5 @@
 from flask import Flask, render_template, jsonify, request
+from flask_cors import CORS
 import pandas as pd
 import numpy as np
 from datetime import datetime
@@ -7,6 +8,7 @@ import os
 import threading
 
 app = Flask(__name__)
+CORS(app, resources={r"/api/*": {"origins": "*"}})
 
 # Paths
 RAW_FILE = os.path.join(app.root_path, 'Raw - EDW New.xlsx')
@@ -16,6 +18,7 @@ QUERY_FILE = os.path.join(app.root_path, 'Query.xlsx')
 _cached_df = None
 _cached_mtime = None
 _loading = False
+_last_error = None
 
 
 def _empty_payload(message="No data found."):
@@ -152,6 +155,31 @@ def process_data_sources():
     print(f"[INFO] Pipeline Complete. Total Rows: {len(df)}")
     return df
 
+
+def _refresh_cache():
+    global _cached_df, _cached_mtime, _loading, _last_error
+    try:
+        df = process_data_sources()
+        mtime_raw = os.path.getmtime(RAW_FILE) if os.path.exists(RAW_FILE) else 0
+        mtime_query = os.path.getmtime(QUERY_FILE) if os.path.exists(QUERY_FILE) else 0
+        _cached_df = df
+        _cached_mtime = mtime_raw + mtime_query
+        _last_error = None
+    except Exception as e:
+        _last_error = str(e)
+        raise
+    finally:
+        _loading = False
+
+
+def _ensure_cache_async():
+    global _loading
+    if _loading:
+        return
+    _loading = True
+    threading.Thread(target=_refresh_cache, daemon=True).start()
+
+
 def load_and_process_data():
     global _cached_df, _cached_mtime, _loading
     
@@ -164,22 +192,10 @@ def load_and_process_data():
         return _cached_df.copy()
     
     if _loading:
-        import time
-        for _ in range(60):
-            time.sleep(1)
-            if _cached_df is not None:
-                return _cached_df.copy()
-        return pd.DataFrame()
-    
-    _loading = True
-    try:
-        df = process_data_sources()
-        _cached_df = df
-        _cached_mtime = total_mtime
-    finally:
-        _loading = False
-    
-    return _cached_df.copy()
+        return None
+
+    _ensure_cache_async()
+    return None
 
 @app.route('/')
 def dashboard():
@@ -189,6 +205,12 @@ def dashboard():
 def get_data():
     try:
         df = load_and_process_data()
+        if df is None:
+            msg = "Data is loading on server. Please refresh in 20-60 seconds."
+            if _last_error:
+                msg = f"Previous load failed: {_last_error}"
+            return jsonify(_empty_payload(msg))
+
         if df.empty:
             return jsonify(_empty_payload("No data found. Check uploaded Excel files and sheet/column names."))
             
@@ -274,7 +296,7 @@ def get_data():
 
 def preload():
     print("[INFO] Pre-loading historical and new data...")
-    load_and_process_data()
+    _ensure_cache_async()
     print("[INFO] Data Pipeline Ready.")
 
 # Warm cache for production (e.g., gunicorn) without blocking startup.

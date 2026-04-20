@@ -1,4 +1,5 @@
 let mainChart = null;
+const API_BASE = window.location.hostname.endsWith('netlify.app') ? 'https://demo-pvei.onrender.com' : '';
 let currentFilters = {
     year: 'All',
     months: [],
@@ -57,7 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function fetchData() {
-    fetch('/api/data', {
+    fetch(`${API_BASE}/api/data`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'

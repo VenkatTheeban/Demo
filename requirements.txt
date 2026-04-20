@@ -1,4 +1,5 @@
 Flask
+Flask-Cors
 pandas
 numpy
 python-dateutil
