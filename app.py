@@ -5,7 +5,6 @@ import numpy as np
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 import os
-import threading
 
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
@@ -156,32 +155,8 @@ def process_data_sources():
     return df
 
 
-def _refresh_cache():
-    global _cached_df, _cached_mtime, _loading, _last_error
-    try:
-        df = process_data_sources()
-        mtime_raw = os.path.getmtime(RAW_FILE) if os.path.exists(RAW_FILE) else 0
-        mtime_query = os.path.getmtime(QUERY_FILE) if os.path.exists(QUERY_FILE) else 0
-        _cached_df = df
-        _cached_mtime = mtime_raw + mtime_query
-        _last_error = None
-    except Exception as e:
-        _last_error = str(e)
-        raise
-    finally:
-        _loading = False
-
-
-def _ensure_cache_async():
-    global _loading
-    if _loading:
-        return
-    _loading = True
-    threading.Thread(target=_refresh_cache, daemon=True).start()
-
-
 def load_and_process_data():
-    global _cached_df, _cached_mtime, _loading
+    global _cached_df, _cached_mtime, _loading, _last_error
     
     # Check modification time of BOTH files
     mtime_raw = os.path.getmtime(RAW_FILE) if os.path.exists(RAW_FILE) else 0
@@ -192,10 +167,24 @@ def load_and_process_data():
         return _cached_df.copy()
     
     if _loading:
+        # Another request is already rebuilding cache; return current cache if available.
+        if _cached_df is not None:
+            return _cached_df.copy()
         return None
 
-    _ensure_cache_async()
-    return None
+    _loading = True
+    try:
+        df = process_data_sources()
+        _cached_df = df
+        _cached_mtime = total_mtime
+        _last_error = None
+    except Exception as e:
+        _last_error = str(e)
+        raise
+    finally:
+        _loading = False
+
+    return _cached_df.copy()
 
 @app.route('/')
 def dashboard():
@@ -296,12 +285,8 @@ def get_data():
 
 def preload():
     print("[INFO] Pre-loading historical and new data...")
-    _ensure_cache_async()
+    load_and_process_data()
     print("[INFO] Data Pipeline Ready.")
-
-# Warm cache for production (e.g., gunicorn) without blocking startup.
-if __name__ != '__main__':
-    threading.Thread(target=preload, daemon=True).start()
 
 if __name__ == '__main__':
     preload()
